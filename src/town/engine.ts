@@ -138,9 +138,26 @@ export function createTown(cv: HTMLCanvasElement, plates: HTMLCanvasElement, hoo
     if (sceneNow() !== scene || seasonNow() !== season) relight();
   }, 60000);
 
+  /* Where he was standing when the page was last left, for this visit only. */
+  const SPOT_KEY = "town-spot";
+  const FACINGS = ["u", "d", "l", "r"];
+  const areaIds = Object.keys(areas) as (keyof typeof areas)[];
   let area: Area = areas.town;
-  const start = area.start;
-  const me = { x: start[0], y: start[1], px: start[0], py: start[1], fx: start[0], fy: start[1], dir: "d" as Facing, t: 0, moving: false };
+  let start = area.start;
+  let startDir: Facing = "d";
+  try {
+    const s = JSON.parse(sessionStorage.getItem(SPOT_KEY) ?? "null");
+    const a = s && areaIds.includes(s.area) ? areas[s.area as keyof typeof areas] : null;
+    if (a && Number.isInteger(s.x) && Number.isInteger(s.y) && a.walkable(s.x, s.y)) {
+      area = a; start = [s.x, s.y];
+      if (FACINGS.includes(s.dir)) startDir = s.dir;
+    }
+  } catch { /* storage blocked, or nonsense in it */ }
+  const me = { x: start[0], y: start[1], px: start[0], py: start[1], fx: start[0], fy: start[1], dir: startDir, t: 0, moving: false };
+  const saveSpot = () => {
+    const id = areaIds.find((k) => areas[k] === area);
+    try { sessionStorage.setItem(SPOT_KEY, JSON.stringify({ area: id, x: me.x, y: me.y, dir: me.dir })); } catch { /* storage blocked */ }
+  };
   let zoomed = initialZoom;
   const cam: Camera = zoomed
     ? { ...followCam(start[0], start[1], ZOOM_W, ZOOM_H), w: ZOOM_W, h: ZOOM_H }
@@ -214,6 +231,7 @@ export function createTown(cv: HTMLCanvasElement, plates: HTMLCanvasElement, hoo
   }
 
   function arrived() {
+    saveSpot();
     const b = area.buildingAtDoor(me.x, me.y);
     if (b !== here) {
       here = b;
@@ -456,6 +474,9 @@ export function createTown(cv: HTMLCanvasElement, plates: HTMLCanvasElement, hoo
     if (d) {
       if (!mapVisible()) return;
       e.preventDefault();
+      /* Walking means the player is driving the town: a link left focused (e.g. a workbench item) must not steal Enter. */
+      const focused = document.activeElement as HTMLElement | null;
+      if (focused?.closest("a,button")) focused.blur();
       held = d; path = []; autoPet = false; autoEnter = null; autoLook = null; autoExit = null;
       if (!me.moving) stepTo(d[0], d[1], performance.now());
       return;
@@ -474,8 +495,16 @@ export function createTown(cv: HTMLCanvasElement, plates: HTMLCanvasElement, hoo
     if (d && held && held[0] === d[0] && held[1] === d[1]) held = null;
   }
   const onBlur = () => { held = null; };
-  /* Coming back with the browser's back button restores the page from cache: forget the trip. */
-  const onPageShow = (e: PageTransitionEvent) => { if (e.persisted) { here = null; path = []; autoEnter = null; autoLook = null; } };
+  /* Coming back with the browser's back button restores the page from cache: forget the trip,
+     but stay where he was standing (including at a door, so Enter still works there).
+     The cache also keeps keyboard focus on the link that was clicked (e.g. an "On the workbench" item),
+     so Enter would re-activate that link instead of entering the building. Let go of it. */
+  const onPageShow = (e: PageTransitionEvent) => {
+    if (!e.persisted) return;
+    path = []; autoEnter = null; autoLook = null;
+    window.clearTimeout(leaving);
+    (document.activeElement as HTMLElement | null)?.blur?.();
+  };
 
   cv.addEventListener("pointerdown", onPointerDown);
   cv.addEventListener("pointermove", onPointerMove);
@@ -486,6 +515,8 @@ export function createTown(cv: HTMLCanvasElement, plates: HTMLCanvasElement, hoo
   document.addEventListener("keyup", onKeyUp);
   window.addEventListener("blur", onBlur);
   window.addEventListener("pageshow", onPageShow);
+  /* Back in town after a trip: if he was left at a door, say so and light it up again. */
+  if (area.buildingAtDoor(me.x, me.y)) arrived();
   raf = requestAnimationFrame(frame);
   document.fonts?.load("8px Silkscreen").catch(() => {});
 
